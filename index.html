@@ -98,6 +98,17 @@
     <div id="detail-again" class="again" role="status" hidden></div>
     <div id="detail-head"></div>
 
+    <section id="detail-nophoto" class="block" hidden>
+      <h2>Falta la foto de la etiqueta</h2>
+      <p class="muted">Búscala, mantén pulsada la imagen, elige «Copiar imagen» y vuelve aquí para pegarla.</p>
+      <div class="photo-tools">
+        <a id="np-search" class="btn" target="_blank" rel="noopener noreferrer"><svg><use href="#i-search"/></svg>Buscar</a>
+        <button id="np-paste" class="btn" type="button"><svg><use href="#i-image"/></svg>Pegar</button>
+        <button class="btn" type="button" data-pick="camera"><svg><use href="#i-camera"/></svg>Foto</button>
+        <button class="btn" type="button" data-pick="gallery"><svg><use href="#i-image"/></svg>Galería</button>
+      </div>
+    </section>
+
     <section class="block">
       <h2 id="rating-label">Mi valoración</h2>
       <div id="stars" class="stars" role="group" aria-labelledby="rating-label"></div>

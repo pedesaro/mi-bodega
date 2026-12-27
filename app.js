@@ -785,6 +785,9 @@ function renderDetail() {
     if (photo && current.id === w.id && $('d-photo')) showPhoto($('d-photo'), photo, `Etiqueta de ${w.name}`);
   }).catch(reportError);
 
+  $('detail-nophoto').hidden = !!w.thumb;
+  $('np-search').href = `https://www.google.com/search?udm=2&q=${encodeURIComponent([w.name, w.producer, w.vintage || '', 'etiqueta vino'].filter(Boolean).join(' '))}`;
+
   $('d-location').value = w.location;
   $('d-notes').value = w.notes;
   renderStars();
@@ -807,6 +810,36 @@ function renderDetail() {
     <section class="block"><h2>Movimientos</h2><ul class="moves" id="d-moves"></ul></section>`;
   renderStock();
 }
+
+async function setWinePhoto(id, file) {
+  const { photo, thumb } = await processPhoto(file);
+  const w = wines.get(id);
+  if (!w) return;
+  w.thumb = thumb;
+  w.updatedAt = Date.now();
+  await saveWine(w, photo);
+  if (current.v === 'detail' && current.id === id) {
+    showPhoto($('d-photo'), photo, `Etiqueta de ${w.name}`);
+    $('detail-nophoto').hidden = true;
+  }
+  toast('Foto guardada.');
+}
+
+$('np-paste').addEventListener('click', async () => {
+  const { id } = current;
+  let blob;
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith('image/'));
+      if (type) { blob = await item.getType(type); break; }
+    }
+  } catch (error) {
+    console.warn('Portapapeles:', error);
+    return toast('No se ha podido leer lo copiado. Permite el acceso al portapapeles, o guarda la imagen y usa Galería.');
+  }
+  if (!blob) return toast('No hay ninguna imagen copiada. Mantén pulsada la foto y elige «Copiar imagen».');
+  setWinePhoto(id, blob).catch(reportError);
+});
 
 /** Aviso al reencontrar un vino del histórico: { id, draft } mientras sea reciente. */
 let again = null;
@@ -1146,6 +1179,7 @@ document.addEventListener('click', (e) => {
 
 function receivePhoto(file) {
   if (current.v === 'form') replaceDraftPhoto(file).catch(reportError);
+  else if (current.v === 'detail') setWinePhoto(current.id, file).catch(reportError);
   else { $('dlg-scan').close(); scan(file).catch(reportError); }
 }
 
