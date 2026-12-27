@@ -846,7 +846,7 @@ function renderStock() {
   $('btn-minus').disabled = w.qty === 0;
   $('d-moves').innerHTML = w.moves.length
     ? w.moves.slice(-10).reverse().map((m) => `<li><span class="muted">${formatDate(m.at)}</span><span>${m.delta > 0 ? `+${m.delta}` : `−${-m.delta}`}</span></li>`).join('')
-    : `<li class="muted">En tu bodega desde el ${formatDate(w.createdAt)}</li>`;
+    : `<li class="muted">${w.qty ? `En tu bodega desde el ${formatDate(w.createdAt)}` : 'Sin movimientos: vino catado o bebido fuera de tu bodega.'}</li>`;
 }
 
 function renderStars() {
@@ -1463,11 +1463,25 @@ async function importBackup(file) {
   }
 
   let accepted = incoming;
+  const completed = new Map(); // vinos que ya tenías y reciben notas o valoración de la copia
   if (mode === 'merge') {
     accepted = incoming.filter(({ wine }) => {
       const local = wines.get(wine.id);
       if (local) return wine.updatedAt > local.updatedAt;
-      return findDuplicate(wine)?.kind !== 'exact';
+      const dup = findDuplicate(wine);
+      if (dup?.kind !== 'exact') return true;
+      const mine = completed.get(dup.wine.id) || dup.wine;
+      const newNotes = wine.notes && !mine.notes.includes(wine.notes);
+      const newRating = wine.rating && !mine.rating;
+      if (newNotes || newRating) {
+        completed.set(mine.id, {
+          ...mine,
+          notes: newNotes ? [mine.notes, wine.notes].filter(Boolean).join('\n\n') : mine.notes,
+          rating: mine.rating || wine.rating,
+          updatedAt: Date.now()
+        });
+      }
+      return false;
     });
   }
   await db.tx(['wines', 'photos'], 'readwrite', (t) => {
@@ -1478,13 +1492,15 @@ async function importBackup(file) {
       wineStore.put(wine);
       if (photo) photoStore.put(photo, wine.id);
     }
+    for (const wine of completed.values()) wineStore.put(wine);
   });
   if (mode === 'replace') wines.clear();
   for (const { wine } of accepted) wines.set(wine.id, wine);
+  for (const wine of completed.values()) wines.set(wine.id, wine);
 
   renderSettings();
-  const skipped = incoming.length - accepted.length;
-  toast(`${plural(accepted.length, 'vino importado', 'vinos importados')}.${skipped ? ` ${plural(skipped, 'ya estaba', 'ya estaban')} al día.` : ''}`);
+  const skipped = incoming.length - accepted.length - completed.size;
+  toast(`${plural(accepted.length, 'vino importado', 'vinos importados')}.${completed.size ? ` ${plural(completed.size, 'que ya tenías ha recibido', 'que ya tenías han recibido')} sus notas.` : ''}${skipped ? ` ${plural(skipped, 'ya estaba', 'ya estaban')} al día.` : ''}`);
 }
 
 $('btn-export').addEventListener('click', async (e) => {
