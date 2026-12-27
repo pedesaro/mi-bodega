@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- Solo se permiten conexiones a las dos API de IA: protege tu clave aunque algo intentara extraerla. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://api.anthropic.com https://generativelanguage.googleapis.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Mi Bodega</title>
+  <meta name="description" content="Inventario personal de vinos con lectura de etiquetas por IA.">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preload" href="fonts/alegreya.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+  <!-- Iconos reutilizables -->
+  <svg hidden>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 18 5-5 3 3 4-5 4 5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.5 6 .8-4.4 4.2 1.1 6L12 17.100l-5.300 2.900 1.100-6L3.400 9.800l6-.8z"/></symbol>
+    <symbol id="i-bottle" viewBox="0 0 24 24"><path d="M10 3h4v5c0 1.500 2 2.500 2 5v7a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-7c0-2.500 2-3.500 2-5z"/><path d="M8 14h8M8 18h8"/></symbol>
+  </svg>
+
+  <!-- ============ LISTA ============ -->
+  <main id="v-home" class="view view-home">
+    <header class="home-head">
+      <div>
+        <h1>Mi Bodega</h1>
+        <p id="stats" class="muted"></p>
+      </div>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Ajustes y copia de seguridad">
+        <svg><use href="#i-gear"/></svg><span id="backup-dot" class="dot" hidden></span>
+      </button>
+    </header>
+
+    <div id="install-banner" class="banner" hidden>
+      <span>Instala la app para abrirla sin navegador.</span>
+      <button id="btn-install" class="btn btn-small" type="button">Instalar</button>
+    </div>
+
+    <div id="tools">
+      <div class="search">
+        <svg><use href="#i-search"/></svg>
+        <input id="q" type="search" placeholder="Buscar vino, bodega, uva, estante…" aria-label="Buscar" autocomplete="off" enterkeyhint="search">
+      </div>
+
+      <div class="segmented" id="stock-filter" role="group" aria-label="Disponibilidad">
+        <button type="button" data-stock="in">En bodega</button>
+        <button type="button" data-stock="out">Agotados</button>
+        <button type="button" data-stock="all">Todos</button>
+      </div>
+
+      <div class="chips" id="type-filter" role="group" aria-label="Tipo de vino"></div>
+
+      <div class="selects">
+        <select id="f-vintage" aria-label="Filtrar por añada"></select>
+        <select id="f-do" aria-label="Filtrar por D.O. o región"></select>
+        <select id="f-sort" aria-label="Ordenar">
+          <option value="recent">Recientes</option>
+          <option value="name">Nombre</option>
+          <option value="vintage">Añada</option>
+          <option value="rating">Valoración</option>
+        </select>
+      </div>
+    </div>
+
+    <ul id="list" class="list"></ul>
+    <div id="empty" class="empty" hidden></div>
+
+    <div class="bottom-bar">
+      <button id="btn-scan" class="btn btn-primary btn-big" type="button">
+        <svg><use href="#i-camera"/></svg>Escanear etiqueta
+      </button>
+    </div>
+  </main>
+
+  <!-- ============ FICHA ============ -->
+  <main id="v-detail" class="view" hidden>
+    <header class="top">
+      <button class="icon-btn" type="button" data-back aria-label="Volver"><svg><use href="#i-back"/></svg></button>
+      <button id="btn-edit" class="btn btn-quiet" type="button">Editar datos</button>
+    </header>
+    <div id="detail-head"></div>
+
+    <section class="block">
+      <h2 id="rating-label">Mi valoración</h2>
+      <div id="stars" class="stars" role="group" aria-labelledby="rating-label"></div>
+    </section>
+    <section class="block">
+      <label class="field"><span>Ubicación en la vinoteca</span>
+        <input id="d-location" type="text" list="locations" placeholder="Ej. Estante 2" autocomplete="off" maxlength="80"></label>
+      <label class="field"><span>Mis notas</span>
+        <textarea id="d-notes" rows="4" placeholder="Con quién lo tomaste, qué te pareció, cuándo abrir el siguiente…"></textarea></label>
+    </section>
+
+    <div id="detail-info"></div>
+    <button id="btn-delete" class="btn btn-danger" type="button">Eliminar este vino</button>
+
+    <div class="bottom-bar stepper-bar">
+      <button id="btn-minus" class="step" type="button" aria-label="Quitar una botella"><svg><use href="#i-minus"/></svg></button>
+      <output id="d-qty" class="qty" aria-live="polite"></output>
+      <button id="btn-plus" class="step step-plus" type="button" aria-label="Añadir una botella"><svg><use href="#i-plus"/></svg></button>
+    </div>
+  </main>
+
+  <!-- ============ FORMULARIO (nuevo / editar) ============ -->
+  <main id="v-form" class="view" hidden>
+    <header class="top">
+      <button class="icon-btn" type="button" data-back aria-label="Volver sin guardar"><svg><use href="#i-back"/></svg></button>
+      <h1 id="form-title">Nuevo vino</h1>
+    </header>
+    <p id="form-note" class="note" hidden></p>
+
+    <form id="form" novalidate autocomplete="off">
+      <div class="photo-edit">
+        <div id="form-photo" class="photo-frame"></div>
+        <div class="photo-actions">
+          <button type="button" class="btn" data-pick="camera"><svg><use href="#i-camera"/></svg>Hacer foto</button>
+          <button type="button" class="btn" data-pick="gallery"><svg><use href="#i-image"/></svg>Galería</button>
+        </div>
+      </div>
+
+      <label class="field"><span>Nombre del vino</span><input name="name" type="text" maxlength="160" required></label>
+      <p id="name-error" class="error" hidden>Escribe el nombre del vino para poder guardarlo.</p>
+      <label class="field"><span>Bodega <em data-inf="bodega"></em></span><input name="producer" type="text" maxlength="160"></label>
+
+      <fieldset class="field"><legend>Tipo <em data-inf="tipo"></em></legend><div id="form-types" class="chips chips-wrap"></div></fieldset>
+
+      <div class="cols">
+        <label class="field"><span>Añada</span><input name="vintage" type="text" inputmode="numeric" maxlength="4" placeholder="Sin añada"></label>
+        <label class="field"><span>País <em data-inf="pais"></em></span><input name="country" type="text" maxlength="80"></label>
+      </div>
+      <p id="vintage-error" class="error" hidden>La añada debe ser un año de cuatro cifras, o quedar vacía.</p>
+      <label class="field"><span>Denominación de Origen <em data-inf="denominacion_origen"></em></span><input name="appellation" type="text" maxlength="120" list="appellations"></label>
+      <label class="field"><span>Región <em data-inf="region"></em></span><input name="region" type="text" maxlength="120"></label>
+      <label class="field"><span>Uvas, separadas por comas <em data-inf="uvas"></em></span><input name="grapes" type="text" maxlength="300"></label>
+      <label class="field"><span>Notas de cata <em data-inf="notas_cata"></em></span><textarea name="tasting" rows="3"></textarea></label>
+      <label class="field"><span>Maridaje <em data-inf="maridaje"></em></span><textarea name="pairing" rows="3"></textarea></label>
+      <label class="field" id="form-location"><span>Ubicación en la vinoteca</span><input name="location" type="text" list="locations" placeholder="Ej. Estante 2" maxlength="80"></label>
+
+      <div class="field" id="form-qty">
+        <span>Botellas</span>
+        <div class="inline-stepper">
+          <button type="button" class="step" id="fq-minus" aria-label="Una botella menos"><svg><use href="#i-minus"/></svg></button>
+          <output id="fq" class="qty">1</output>
+          <button type="button" class="step" id="fq-plus" aria-label="Una botella más"><svg><use href="#i-plus"/></svg></button>
+        </div>
+      </div>
+
+      <div class="bottom-bar"><button id="form-save" class="btn btn-primary btn-big" type="submit">Guardar en mi bodega</button></div>
+    </form>
+  </main>
+
+  <!-- ============ AJUSTES ============ -->
+  <main id="v-settings" class="view" hidden>
+    <header class="top">
+      <button class="icon-btn" type="button" data-back aria-label="Volver"><svg><use href="#i-back"/></svg></button>
+      <h1>Ajustes</h1>
+    </header>
+
+    <section class="block">
+      <h2>Lectura de etiquetas</h2>
+      <div class="segmented" id="provider" role="group" aria-label="Servicio de IA">
+        <button type="button" data-provider="gemini">Gemini</button>
+        <button type="button" data-provider="claude">Claude</button>
+      </div>
+      <p id="provider-help" class="muted help"></p>
+      <label class="field"><span>Clave de API</span>
+        <input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Pega aquí tu clave"></label>
+      <label class="check"><input id="show-key" type="checkbox">Mostrar la clave</label>
+      <label class="field"><span>Modelo</span><select id="model"></select></label>
+      <button id="btn-test" class="btn btn-wide" type="button">Guardar y comprobar la clave</button>
+      <p id="test-result" class="note" role="status" hidden></p>
+      <p class="muted help">La clave se guarda solo en este móvil. No se incluye en las copias de seguridad y solo se envía al servicio elegido.</p>
+    </section>
+
+    <section class="block">
+      <h2>Copia de seguridad</h2>
+      <p id="backup-info" class="muted help"></p>
+      <button id="btn-export" class="btn btn-wide" type="button">Exportar copia (JSON)</button>
+      <button id="btn-import" class="btn btn-wide" type="button">Importar copia</button>
+      <p class="muted help">La copia incluye fotos, notas y botellas. Guárdala también fuera del móvil, por ejemplo en Google Drive.</p>
+    </section>
+
+    <section class="block">
+      <h2>Almacenamiento</h2>
+      <p id="storage-info" class="muted help"></p>
+    </section>
+  </main>
+
+  <!-- ============ DIÁLOGOS ============ -->
+  <dialog id="dlg-scan" class="sheet">
+    <h2>Añadir un vino</h2>
+    <p id="scan-warning" class="note" hidden>Aún no has configurado la clave de IA. Puedes hacer la foto y rellenar los datos a mano, o <button type="button" id="scan-config" class="link">configurarla ahora</button>.</p>
+    <button type="button" class="btn btn-primary btn-big" data-pick="camera"><svg><use href="#i-camera"/></svg>Hacer foto a la etiqueta</button>
+    <button type="button" class="btn btn-big" data-pick="gallery"><svg><use href="#i-image"/></svg>Elegir de la galería</button>
+    <button type="button" class="btn btn-big" id="scan-manual"><svg><use href="#i-pen"/></svg>Escribir los datos a mano</button>
+  </dialog>
+
+  <dialog id="dlg-work" class="sheet">
+    <div class="work">
+      <div id="work-photo" class="photo-frame scanning"></div>
+      <h2 id="work-title">Leyendo la etiqueta…</h2>
+      <p id="work-text" class="muted" role="status"></p>
+      <div id="work-actions"></div>
+    </div>
+  </dialog>
+
+  <dialog id="dlg-dup" class="sheet">
+    <div id="dup-body"></div>
+  </dialog>
+
+  <dialog id="dlg-ask" class="sheet">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text" class="muted"></p>
+    <div id="ask-actions"></div>
+  </dialog>
+
+  <dialog id="dlg-photo" class="lightbox" aria-label="Foto de la etiqueta"><img id="lightbox-img" alt="Etiqueta ampliada"></dialog>
+
+  <div id="toast" class="toast" role="status" popover="manual"></div>
+
+  <datalist id="locations"></datalist>
+  <datalist id="appellations"></datalist>
+  <input id="file-camera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="file-gallery" type="file" accept="image/*" hidden>
+  <input id="file-backup" type="file" accept=".json,application/json" hidden>
+
+  <noscript>Esta aplicación necesita JavaScript.</noscript>
+</body>
+</html>
