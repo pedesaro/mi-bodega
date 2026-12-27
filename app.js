@@ -330,20 +330,27 @@ const LABEL_PROMPT = `Eres un sumiller experto. Lee la etiqueta de vino de la im
 - En "inferidos" enumera todos los campos que has completado sin leerlos en la etiqueta.
 - Si la imagen no muestra un vino, pon es_etiqueta_de_vino en false y deja el resto vacío.`;
 
-class AiError extends Error {}
+/** status: código HTTP (o motivo). retry: tiene sentido probar con otro modelo. */
+class AiError extends Error {
+  constructor(message, { status = '', retry = false } = {}) {
+    super(status ? `${message} [${status}]` : message);
+    this.status = status;
+    this.retry = retry;
+  }
+}
 
 const cleanKey = (key) => String(key || '').replace(/\s+/g, '');
 
-async function apiFetch(url, options, signal) {
+async function apiFetch(url, options, signal, limit = 60000) {
   if (!navigator.onLine) throw new AiError('No hay conexión. Puedes rellenar los datos a mano y guardar la foto.');
-  const timeout = AbortSignal.timeout(60000);
+  const timeout = AbortSignal.timeout(limit);
   let response;
   try {
     response = await fetch(url, { ...options, referrerPolicy: 'strict-origin-when-cross-origin', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (timeout.aborted) throw new AiError('El servicio ha tardado demasiado en responder. Inténtalo otra vez.');
-    throw new AiError('No se ha podido conectar con el servicio de IA. Revisa la cobertura.');
+    if (timeout.aborted) throw new AiError('El servicio ha tardado demasiado en responder. Inténtalo otra vez.', { status: 'tiempo agotado', retry: true });
+    throw new AiError('No se ha podido conectar con el servicio de IA. Revisa la cobertura.', { status: 'sin respuesta' });
   }
   let body;
   try {
@@ -356,13 +363,14 @@ async function apiFetch(url, options, signal) {
 
   const detail = clean(body?.error?.message, 240);
   if (response.status === 401 || response.status === 403 || /api key/i.test(detail)) {
-    throw new AiError(`La clave de API no es válida o no tiene permiso. Revísala en Ajustes. ${detail && `(${detail})`}`);
+    throw new AiError(`La clave de API no es válida o no tiene permiso. Revísala en Ajustes. ${detail && `(${detail})`}`, { status: response.status });
   }
   if (/credit balance/i.test(detail)) throw new AiError('Tu cuenta de Claude Console no tiene saldo. Añade crédito para seguir.');
-  if (response.status === 404) throw new AiError('El modelo elegido ya no está disponible. Comprueba la clave en Ajustes para actualizar la lista y elige otro.');
-  if (response.status === 429) throw new AiError('Has alcanzado el límite de uso del servicio. Espera un minuto o elige un modelo más ligero en Ajustes.');
-  if (response.status >= 500) throw new AiError('El servicio de IA está saturado en este momento. Inténtalo otra vez.');
-  throw new AiError(`El servicio de IA ha rechazado la petición${detail ? `: ${detail}` : ` (error ${response.status}).`}`);
+  const again = { status: response.status, retry: true };
+  if (response.status === 404) throw new AiError('El modelo elegido ya no está disponible. Comprueba la clave en Ajustes para actualizar la lista y elige otro.', again);
+  if (response.status === 429) throw new AiError('Has alcanzado el límite de uso del servicio. Espera un minuto o elige un modelo más ligero en Ajustes.', again);
+  if (response.status >= 500) throw new AiError('El servicio de IA está saturado en este momento. Espera un par de minutos y reinténtalo.', again);
+  throw new AiError(`El servicio de IA ha rechazado la petición${detail ? `: ${detail}` : '.'}`, { status: response.status });
 }
 
 const claudeHeaders = (key) => ({
@@ -398,28 +406,101 @@ async function askClaude(key, model, image, signal) {
   return (body.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
 }
 
-async function askGemini(key, model, image, signal) {
+const GEMINI_HEDGE = 12000; // ms sin respuesta antes de preguntar también a otro modelo
+
+/** Una petición a un modelo concreto. simple: sin opciones avanzadas, por si el modelo no las admite. */
+async function callGemini(key, model, image, signal, simple = false) {
+  const prompt = simple
+    ? `${LABEL_PROMPT}\n\nResponde solo con un objeto JSON que cumpla este esquema:\n${JSON.stringify(LABEL_SCHEMA)}`
+    : LABEL_PROMPT;
   const body = await apiFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: image } }, { text: LABEL_PROMPT }] }],
-      generationConfig: { responseMimeType: 'application/json', responseJsonSchema: LABEL_SCHEMA, maxOutputTokens: 8192 }
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: image } }, { text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        maxOutputTokens: 16384, // incluye lo que el modelo gasta en razonar
+        ...(simple ? {} : { responseJsonSchema: LABEL_SCHEMA, thinkingConfig: { thinkingLevel: 'LOW' } })
+      }
     })
   }, signal);
 
   const candidate = body.candidates?.[0];
-  if (!candidate) throw new AiError('Gemini ha rechazado analizar esta imagen. Prueba con otra foto o rellena los datos a mano.');
-  if (candidate.finishReason && candidate.finishReason !== 'STOP') throw new AiError('La respuesta ha llegado incompleta. Inténtalo otra vez.');
-  return (candidate.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+  const reason = candidate?.finishReason || body.promptFeedback?.blockReason || '';
+  const text = (candidate?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+  if (!candidate) throw new AiError('Gemini ha rechazado analizar esta imagen. Prueba con otra foto o rellena los datos a mano.', { status: reason });
+  if ((reason && reason !== 'STOP') || !text) throw new AiError('La respuesta ha llegado incompleta. Inténtalo otra vez.', { status: reason || 'vacía', retry: true });
+  return text;
+}
+
+/** Modelo elegido y, detrás, alternativas: Google satura a menudo un modelo mientras otros responden. */
+function geminiModels(chosen) {
+  const listed = (settings.models.gemini || []).map(([id]) => id)
+    .filter((id) => /^gemini-[\d.]+-flash(-lite)?$/.test(id))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  const lite = listed.filter((id) => id.endsWith('-lite'));
+  const flash = listed.filter((id) => !id.endsWith('-lite'));
+  return [...new Set([chosen, 'gemini-flash-lite-latest', flash[1], lite[1], 'gemini-flash-latest'].filter(Boolean))].slice(0, 4);
+}
+
+async function callGeminiSafe(key, model, image, signal) {
+  try {
+    return await callGemini(key, model, image, signal);
+  } catch (error) {
+    if (error.status !== 400 || /clave/i.test(error.message)) throw error;
+    return callGemini(key, model, image, signal, true);
+  }
+}
+
+/**
+ * Empieza por el modelo elegido. Si falla, o si pasan 12 s sin respuesta, pregunta además al
+ * siguiente sin abandonar el anterior. Vale la primera respuesta que llegue; el resto se cancela.
+ */
+function askGemini(key, chosen, image, signal, onRetry) {
+  const models = geminiModels(chosen);
+  const race = new AbortController();
+  const all = AbortSignal.any([signal, race.signal]);
+
+  return new Promise((resolve, reject) => {
+    let started = 0;
+    let pending = 0;
+    let firstError;
+    let timer;
+
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      settle(value);
+      race.abort();
+    };
+    const launch = () => {
+      clearTimeout(timer);
+      if (started >= models.length) return;
+      if (started) onRetry?.();
+      const model = models[started++];
+      pending++;
+      if (started < models.length) timer = setTimeout(launch, GEMINI_HEDGE);
+      callGeminiSafe(key, model, image, all).then(
+        (text) => finish(resolve, text),
+        (error) => {
+          pending--;
+          firstError ??= error;
+          if (!(error instanceof AiError) || !error.retry) finish(reject, error);
+          else if (started < models.length) launch();
+          else if (!pending) finish(reject, firstError);
+        }
+      );
+    };
+    launch();
+  });
 }
 
 /** Devuelve los datos de la etiqueta con los nombres de campo de la app. */
-async function readLabel(imageBlob, signal) {
+async function readLabel(imageBlob, signal, onRetry) {
   const key = cleanKey(settings.keys[settings.provider]);
   const model = settings.model[settings.provider];
   const image = (await blobToDataUrl(imageBlob)).split(',')[1];
-  const text = await (settings.provider === 'claude' ? askClaude : askGemini)(key, model, image, signal);
+  const text = await (settings.provider === 'claude' ? askClaude : askGemini)(key, model, image, signal, onRetry);
 
   let data;
   try {
@@ -1109,7 +1190,9 @@ async function scan(file) {
     busy('Leyendo la etiqueta…', 'Suele tardar unos segundos.');
     controller = new AbortController();
     try {
-      const data = await readLabel(images.ai, controller.signal);
+      const data = await readLabel(images.ai, controller.signal, () => {
+        if (!finished) $('work-text').textContent = 'Está tardando más de lo normal. Probando también con otro modelo…';
+      });
       if (finished) return;
       const d = Object.assign(startDraft(data), { photo: images.photo, thumb: images.thumb, dirty: true });
       d.note = d.vintage
