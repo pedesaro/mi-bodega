@@ -31,6 +31,7 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.5 6 .8-4.4 4.2 1.1 6L12 17.100l-5.300 2.900 1.100-6L3.400 9.800l6-.8z"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20C5 15 3 11.500 3 8.500A4.500 4.500 0 0 1 12 7a4.500 4.500 0 0 1 9 1.500C21 11.500 19 15 12 20z"/></symbol>
     <symbol id="i-bottle" viewBox="0 0 24 24"><path d="M10 3h4v5c0 1.500 2 2.500 2 5v7a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-7c0-2.500 2-3.500 2-5z"/><path d="M8 14h8M8 18h8"/></symbol>
   </svg>
 
@@ -59,7 +60,7 @@
 
       <div class="segmented" id="stock-filter" role="group" aria-label="Disponibilidad">
         <button type="button" data-stock="in">En bodega</button>
-        <button type="button" data-stock="out">Agotados</button>
+        <button type="button" data-stock="out">Histórico</button>
         <button type="button" data-stock="all">Todos</button>
       </div>
 
@@ -92,7 +93,9 @@
     <header class="top">
       <button class="icon-btn" type="button" data-back aria-label="Volver"><svg><use href="#i-back"/></svg></button>
       <button id="btn-edit" class="btn btn-quiet" type="button">Editar datos</button>
+      <button id="btn-fav" class="icon-btn fav" type="button" aria-pressed="false" aria-label="Favorito"><svg><use href="#i-heart"/></svg></button>
     </header>
+    <div id="detail-again" class="again" role="status" hidden></div>
     <div id="detail-head"></div>
 
     <section class="block">

@@ -115,7 +115,7 @@ const settings = {
   models: {},      // listas de modelos leídas de cada API al comprobar la clave
   lastBackup: 0
 };
-const filters = { q: '', stock: 'in', type: '', vintage: '', appellation: '', sort: 'recent' };
+const filters = { q: '', stock: 'in', type: '', fav: false, vintage: '', appellation: '', sort: 'recent' };
 
 const saveSettings = () => db.setting('config', structuredClone(settings));
 
@@ -138,6 +138,7 @@ function normalizeWine(src) {
     notes: String(src.notes ?? '').slice(0, 10000),
     location: clean(src.location, 80),
     rating: toInt(src.rating, 0, 5, 0),
+    fav: src.fav === true,
     qty: toInt(src.qty, 0, 9999, 0),
     moves: (Array.isArray(src.moves) ? src.moves : [])
       .map((m) => ({ at: Number(m?.at) || now, delta: toInt(m?.delta, -9999, 9999, 0) }))
@@ -218,6 +219,15 @@ function findDuplicate(candidate, ignore = []) {
     if (!similar && closeWords && (sameVintage || (sameWords && vintageUnknown))) similar = { wine, kind: 'similar' };
   }
   return similar;
+}
+
+/** El mismo vino, ya terminado, en otra añada (la más reciente). */
+function drunkVintage(candidate) {
+  const key = (w) => `${w.type} ${[...identity(w)].sort().join(' ')}`;
+  const wanted = key(candidate);
+  return [...wines.values()]
+    .filter((w) => !w.qty && w.vintage && w.vintage !== toVintage(candidate.vintage) && key(w) === wanted)
+    .sort((a, b) => b.vintage - a.vintage)[0];
 }
 
 /* ---------- 5. Fotos ---------- */
@@ -618,7 +628,7 @@ function reportError(error) {
 const place = (w) => w.appellation || w.region;
 const byText = (a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' });
 
-$('type-filter').innerHTML = TYPES.map((t) => `<button type="button" class="chip" data-type="${t}">${t}</button>`).join('');
+$('type-filter').innerHTML = `<button type="button" class="chip chip-fav" id="fav-filter">${icon('heart')}Favoritos</button>` + TYPES.map((t) => `<button type="button" class="chip" data-type="${t}">${t}</button>`).join('');
 
 function fillSelect(select, allLabel, values, value) {
   select.innerHTML = `<option value="">${allLabel}</option>` + values.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join('');
@@ -646,13 +656,22 @@ function renderHome() {
 
   $('stock-filter').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.stock === filters.stock));
   $('type-filter').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.type === filters.type));
+  $('fav-filter').setAttribute('aria-pressed', filters.fav);
 
   renderList();
 }
 
+/** Fecha en que salió la última botella (0 si no consta). */
+const finishedAt = (w) => (w.qty ? 0 : w.moves.findLast((m) => m.delta < 0)?.at || 0);
+
+const historyBadge = (w) => (w.rating
+  ? `<span class="count" aria-label="Terminado, ${plural(w.rating, 'estrella', 'estrellas')}"><span class="rate">${w.rating}★</span><small>bebido</small></span>`
+  : '<span class="count zero">0<small>bebido</small></span>');
+
 function matches(w, words, ignoreStock) {
   if (!ignoreStock && filters.stock === 'in' && w.qty === 0) return false;
   if (!ignoreStock && filters.stock === 'out' && w.qty > 0) return false;
+  if (filters.fav && !w.fav) return false;
   if (filters.type && w.type !== filters.type) return false;
   if (filters.vintage !== '' && w.vintage !== Number(filters.vintage)) return false;
   if (filters.appellation && norm(place(w)) !== filters.appellation) return false;
@@ -676,11 +695,11 @@ function renderList() {
     <li><button type="button" class="row" data-id="${esc(w.id)}" data-type="${w.type}">
       ${thumbHtml(w)}
       <span>
-        <span class="row-name">${esc(w.name)}</span>
+        <span class="row-name">${esc(w.name)}${w.fav ? '<svg role="img" aria-label="Favorito"><use href="#i-heart"/></svg>' : ''}</span>
         ${w.producer ? `<span class="row-sub">${esc(w.producer)}</span>` : ''}
         <span class="row-sub"><span class="year">${w.vintage || w.type}</span>${place(w) ? `&ensp;${esc(place(w))}` : ''}</span>
       </span>
-      <span class="count ${w.qty ? '' : 'zero'}">${w.qty}<small>bot.</small></span>
+      ${w.qty ? `<span class="count">${w.qty}<small>bot.</small></span>` : historyBadge(w)}
     </button></li>`).join('');
 
   const empty = $('empty');
@@ -691,8 +710,16 @@ function renderList() {
     return;
   }
   const hidden = [...wines.values()].filter((w) => matches(w, words, true)).length;
+  if (filters.fav && [...wines.values()].every((w) => !w.fav)) {
+    empty.innerHTML = '<h2>Aún no tienes favoritos</h2><p>Abre la ficha de un vino y toca el corazón de arriba a la derecha.</p>';
+    return;
+  }
+  if (filters.stock === 'out' && [...wines.values()].every((w) => w.qty)) {
+    empty.innerHTML = '<h2>Tu histórico está vacío</h2><p>Cuando termines la última botella de un vino, su ficha pasará aquí con tus notas y tu valoración.</p>';
+    return;
+  }
   empty.innerHTML = `<h2>Ningún vino coincide</h2>${hidden
-    ? `<p>Hay ${plural(hidden, 'vino', 'vinos')} ${filters.stock === 'in' ? 'sin botellas' : 'con botellas'} que sí.</p><button type="button" class="btn" data-show="all">Mostrar todos</button>`
+    ? `<p>Hay ${plural(hidden, 'vino', 'vinos')} ${filters.stock === 'in' ? 'en el histórico' : 'en bodega'} que sí.</p><button type="button" class="btn" data-show="all">Mostrar todos</button>`
     : '<p>Prueba con otra búsqueda o quita los filtros.</p><button type="button" class="btn" data-show="reset">Quitar filtros</button>'}`;
 }
 
@@ -704,7 +731,14 @@ $('stock-filter').addEventListener('click', (e) => {
 });
 $('type-filter').addEventListener('click', (e) => {
   const b = e.target.closest('button');
-  if (b) { filters.type = filters.type === b.dataset.type ? '' : b.dataset.type; renderHome(); }
+  if (!b) return;
+  if (b.id === 'fav-filter') {
+    filters.fav = !filters.fav;
+    filters.stock = filters.fav ? 'all' : 'in'; // los favoritos incluyen los ya bebidos
+  } else {
+    filters.type = filters.type === b.dataset.type ? '' : b.dataset.type;
+  }
+  renderHome();
 });
 $('f-vintage').addEventListener('change', (e) => { filters.vintage = e.target.value; renderHome(); });
 $('f-do').addEventListener('change', (e) => { filters.appellation = e.target.value; renderHome(); });
@@ -713,7 +747,7 @@ $('empty').addEventListener('click', (e) => {
   const mode = e.target.closest('[data-show]')?.dataset.show;
   if (!mode) return;
   if (mode === 'reset') {
-    Object.assign(filters, { q: '', type: '', vintage: '', appellation: '' });
+    Object.assign(filters, { q: '', type: '', fav: false, vintage: '', appellation: '' });
     $('q').value = '';
   } else {
     filters.stock = 'all';
@@ -733,6 +767,9 @@ function renderDetail() {
   const w = detailWine();
   const inferred = (...fields) => (fields.some((f) => w.inferred.includes(f)) ? ' <span class="ai-tag">(estimado por la IA)</span>' : '');
   $('v-detail').dataset.type = w.type;
+
+  renderAgain();
+  $('btn-fav').setAttribute('aria-pressed', !!w.fav);
 
   $('detail-head').innerHTML = `
     <div class="hero">
@@ -771,6 +808,38 @@ function renderDetail() {
   renderStock();
 }
 
+/** Aviso al reencontrar un vino del histórico: { id, draft } mientras sea reciente. */
+let again = null;
+
+function renderAgain() {
+  const w = detailWine();
+  const box = $('detail-again');
+  box.hidden = again?.id !== w.id || w.qty > 0;
+  if (box.hidden) return;
+  const date = finishedAt(w);
+  box.innerHTML = `<h2>Este vino ya lo has bebido${w.fav ? ' y es uno de tus favoritos' : ''}</h2>
+    <p>${date ? `Terminaste la última botella el ${formatDate(date)}. ` : 'Está en tu histórico. '}${w.rating || w.notes ? 'Esto es lo que opinaste:' : 'No dejaste valoración ni notas.'}</p>
+    ${w.rating ? `<p class="again-stars" role="img" aria-label="${plural(w.rating, 'estrella', 'estrellas')}">${'★'.repeat(w.rating)}${'☆'.repeat(5 - w.rating)}</p>` : ''}
+    ${w.notes ? `<p class="again-notes">${esc(w.notes)}</p>` : ''}
+    <p class="muted">Si lo has vuelto a comprar, pulsa + para devolverlo a la bodega.</p>
+    <button type="button" class="link" id="again-other">No es este vino</button>`;
+}
+
+async function openAgain(wine, d, replace) {
+  if (!wine.thumb && d.photo) { wine.thumb = d.thumb; await saveWine(wine, d.photo); }
+  d.done = true;
+  draft = null;
+  again = { id: wine.id, draft: d };
+  go({ v: 'detail', id: wine.id }, { replace });
+}
+
+$('detail-again').addEventListener('click', (e) => {
+  if (e.target.id !== 'again-other') return;
+  draft = Object.assign(again.draft, { done: false, dirty: true });
+  again = null;
+  go({ v: 'form' }, { replace: true });
+});
+
 function renderStock() {
   const w = detailWine();
   $('d-qty').innerHTML = `${w.qty}<small>${w.qty === 1 ? 'botella' : 'botellas'}</small>`;
@@ -796,12 +865,29 @@ async function step(delta) {
   const id = current.id;
   const applied = changeStock(id, delta); // la memoria cambia al momento; el disco, justo después
   renderStock();
+  renderAgain();
   navigator.vibrate?.(12);
   await applied;
-  if (delta < 0 && wines.get(id)?.qty === 0) toast('Última botella. El vino se conserva en Agotados.');
+  if (delta < 0 && wines.get(id)?.qty === 0) {
+    toast('Última botella. Pasa a tu histórico.', 'Escribir notas', () => {
+      if (current.id !== id) return;
+      $('stars').scrollIntoView({ block: 'center' });
+      $('d-notes').focus({ preventScroll: true });
+    });
+  }
 }
 $('btn-plus').addEventListener('click', () => step(1).catch(reportError));
 $('btn-minus').addEventListener('click', () => step(-1).catch(reportError));
+
+$('btn-fav').addEventListener('click', () => {
+  const w = detailWine();
+  w.fav = !w.fav;
+  w.updatedAt = Date.now();
+  $('btn-fav').setAttribute('aria-pressed', w.fav);
+  navigator.vibrate?.(12);
+  toast(w.fav ? 'Añadido a favoritos.' : 'Quitado de favoritos.');
+  saveWine(w).catch(reportError);
+});
 
 $('stars').addEventListener('click', (e) => {
   const star = Number(e.target.closest('[data-star]')?.dataset.star);
@@ -851,7 +937,7 @@ $('btn-edit').addEventListener('click', () => {
 
 $('btn-delete').addEventListener('click', async () => {
   const w = detailWine();
-  const answer = await ask(`¿Eliminar ${w.name}?`, 'Se borrarán también su foto, tus notas y su historial. Si solo se ha terminado, déjalo en 0 botellas.', [['yes', 'Eliminar', 'btn-primary']]);
+  const answer = await ask(`¿Eliminar ${w.name}?`, 'Se borrarán también su foto, tus notas y su historial. Si solo se ha terminado, déjalo en 0 botellas y quedará en el histórico.', [['yes', 'Eliminar', 'btn-primary']]);
   if (answer !== 'yes') return;
   try {
     await db.tx(['wines', 'photos'], 'readwrite', (t) => {
@@ -969,7 +1055,7 @@ async function submitForm() {
   try {
     if (d.editing) {
       const live = wines.get(wine.id); // conserva stock, notas, nota y ubicación actuales
-      Object.assign(wine, { qty: live.qty, moves: live.moves, notes: live.notes, location: live.location, rating: live.rating });
+      Object.assign(wine, { qty: live.qty, moves: live.moves, notes: live.notes, location: live.location, rating: live.rating, fav: live.fav });
     } else {
       wine.createdAt = Date.now();
       if (wine.qty) wine.moves = [{ at: Date.now(), delta: wine.qty }];
@@ -996,9 +1082,10 @@ function showDuplicate({ wine, kind }, d) {
   const dialog = $('dlg-dup');
   const n = Math.max(1, d.qty);
   const others = [1, 2, 3, 6, 12].filter((x) => x !== n).slice(0, 4);
-  const title = kind === 'exact' ? '¡Ya tienes este vino en tu bodega!' : 'Se parece a un vino que ya tienes';
+  const title = kind === 'exact' ? (wine.qty ? '¡Ya tienes este vino en tu bodega!' : 'Este vino ya lo has bebido')
+    : (wine.qty ? 'Se parece a un vino que ya tienes' : 'Se parece a un vino que ya has bebido');
   const text = kind === 'exact'
-    ? (wine.qty ? 'No hace falta crear otra ficha. ¿Cuántas botellas sumas?' : 'Se te había agotado. ¿Cuántas botellas nuevas tienes?')
+    ? (wine.qty ? 'No hace falta crear otra ficha. ¿Cuántas botellas sumas?' : 'Está en tu histórico. ¿Cuántas botellas nuevas tienes?')
     : `¿Es el mismo que has añadido ahora (${[d.name, d.vintage].filter(Boolean).join(' ')})?`;
 
   $('dup-body').innerHTML = `
@@ -1010,12 +1097,14 @@ function showDuplicate({ wine, kind }, d) {
     </div>
     <button type="button" class="btn btn-primary btn-big" data-add="${n}">${kind === 'exact' ? '' : 'Es el mismo: '}+${bottles(n)}</button>
     <div class="quick">${others.map((x) => `<button type="button" class="btn" data-add="${x}" aria-label="Sumar ${bottles(x)}">+${x}</button>`).join('')}</div>
+    ${wine.qty ? '' : '<button type="button" class="btn" data-act="history">Ver ficha y comentarios</button>'}
     <button type="button" class="btn btn-quiet" data-act="other">${kind === 'exact' ? 'No es este vino, revisar los datos' : 'Es otro vino, crear su ficha'}</button>`;
 
   $('dup-body').onclick = async (e) => {
     const button = e.target.closest('button');
     if (!button) return;
     dialog.close();
+    if (button.dataset.act === 'history') return openAgain(wine, d, current.v === 'form').catch(reportError);
     if (button.dataset.act === 'other') {
       if (kind === 'similar') d.ignore.push(wine.id);
       if (current.v !== 'form') { draft = d; go({ v: 'form' }); }
@@ -1199,10 +1288,15 @@ async function scan(file) {
         ? 'Revisa los datos antes de guardar, sobre todo la añada.'
         : 'No se ha visto la añada en la etiqueta. Escríbela si la conoces.';
       const dup = findDuplicate(d);
-      if (dup) {
+      if (dup?.kind === 'exact' && !dup.wine.qty) {
+        dialog.close();
+        await openAgain(dup.wine, d);
+      } else if (dup) {
         dialog.close();
         showDuplicate(dup, d);
       } else {
+        const other = drunkVintage(d);
+        if (other) d.note = `Ya bebiste la añada ${other.vintage}${other.rating ? ` y le diste ${plural(other.rating, 'estrella', 'estrellas')}` : ''}. ${d.note}`;
         dialog.close();
         draft = d;
         go({ v: 'form' });
