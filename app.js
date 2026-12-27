@@ -251,12 +251,31 @@ function showPhoto(container, blob, alt = 'Etiqueta del vino') {
   if (!blob) {
     delete container.dataset.url;
     container.innerHTML = icon('bottle');
+    container.style.backgroundColor = '';
     return;
   }
   const url = URL.createObjectURL(blob);
   container.dataset.url = url;
   container.innerHTML = `<img src="${url}" alt="${esc(alt)}">`;
 }
+
+/** La foto se ve entera; el hueco del marco toma el color de su fondo (blanco en las de tienda). */
+const sampler = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+sampler.canvas.width = sampler.canvas.height = 8;
+
+function matchFrame(img) {
+  sampler.clearRect(0, 0, 8, 8);
+  sampler.drawImage(img, 0, 0, 8, 8);
+  const corners = [[0, 0], [7, 0], [0, 7], [7, 7]].map(([x, y]) => sampler.getImageData(x, y, 1, 1).data);
+  if (corners.some((c) => c[3] < 128)) return '#fff'; // fondo transparente
+  const avg = [0, 1, 2].map((i) => Math.round(corners.reduce((sum, c) => sum + c[i], 0) / 4));
+  const uniform = corners.every((c) => [0, 1, 2].every((i) => Math.abs(c[i] - avg[i]) < 24));
+  return uniform ? `rgb(${avg.join(' ')})` : '';
+}
+document.addEventListener('load', (e) => {
+  const frame = e.target.matches?.('.thumb img, .photo-frame img') && e.target.parentElement;
+  if (frame) frame.style.backgroundColor = matchFrame(e.target);
+}, true);
 
 /** Reduce la foto de la cámara (hasta 200 MP) a tres tamaños ligeros. */
 async function processPhoto(file) {
