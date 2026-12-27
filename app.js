@@ -970,15 +970,95 @@ $('scan-manual').addEventListener('click', () => { $('dlg-scan').close(); draft 
 
 document.addEventListener('click', (e) => {
   const source = e.target.closest('[data-pick]')?.dataset.pick;
-  if (source) $(`file-${source}`).click();
+  if (source === 'camera') openCamera().catch(reportError);
+  if (source === 'gallery') $('file-gallery').click();
+});
+
+function receivePhoto(file) {
+  if (current.v === 'form') replaceDraftPhoto(file).catch(reportError);
+  else { $('dlg-scan').close(); scan(file).catch(reportError); }
+}
+
+/* Cámara integrada. Abrir la cámara de Samsung deja Chrome en segundo plano y Android puede
+ * cerrarlo ("falta de memoria"), con lo que la foto se pierde. Aquí nunca se sale de la app. */
+let camStream = null;
+
+async function openCamera() {
+  const dialog = $('dlg-camera');
+  if (dialog.open) return;
+  if (!navigator.mediaDevices?.getUserMedia) return $('file-camera').click();
+
+  $('cam-shot').disabled = true;
+  $('cam-torch').hidden = true;
+  $('cam-hint').textContent = 'Abriendo la cámara…';
+  dialog.showModal();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1920 } }
+    });
+  } catch (error) {
+    console.warn('Cámara no disponible:', error);
+    if (dialog.open) {
+      $('cam-hint').textContent = error.name === 'NotAllowedError'
+        ? 'La app no tiene permiso para usar la cámara. Actívalo en Ajustes del móvil → Aplicaciones → Chrome → Permisos, o elige una foto de la galería.'
+        : 'No se ha podido abrir la cámara. Cierra otras apps que la usen, o elige una foto de la galería.';
+    }
+    return;
+  }
+  if (!dialog.open) { // se canceló mientras se abría
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  camStream = stream;
+  const video = $('cam-video');
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  if (camStream !== stream) return;
+  $('cam-hint').textContent = 'Encuadra la etiqueta de cerca y sin reflejos.';
+  $('cam-shot').disabled = false;
+  const torch = $('cam-torch');
+  torch.hidden = !stream.getVideoTracks()[0].getCapabilities?.().torch;
+  torch.setAttribute('aria-pressed', 'false');
+}
+
+$('dlg-camera').addEventListener('close', () => {
+  camStream?.getTracks().forEach((t) => t.stop());
+  camStream = null;
+  $('cam-video').srcObject = null;
+});
+$('cam-cancel').addEventListener('click', () => $('dlg-camera').close());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && camStream) $('dlg-camera').close(); // libera la cámara al salir de la app
+});
+$('cam-torch').addEventListener('click', async (e) => {
+  const on = e.target.getAttribute('aria-pressed') !== 'true';
+  try {
+    await camStream.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] });
+    e.target.setAttribute('aria-pressed', on);
+  } catch (error) { console.warn('Sin linterna:', error); }
+});
+$('cam-shot').addEventListener('click', () => {
+  const video = $('cam-video');
+  if (!video.videoWidth) return;
+  $('cam-shot').disabled = true;
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  navigator.vibrate?.(20);
+  canvas.toBlob((blob) => {
+    $('dlg-camera').close();
+    if (blob) receivePhoto(blob);
+    else toast('No se ha podido hacer la foto. Inténtalo otra vez.');
+  }, 'image/jpeg', 0.92);
 });
 for (const id of ['file-camera', 'file-gallery']) {
   $(id).addEventListener('change', (e) => {
     const [file] = e.target.files;
     e.target.value = ''; // permite volver a elegir la misma foto
-    if (!file) return;
-    if (current.v === 'form') replaceDraftPhoto(file).catch(reportError);
-    else { $('dlg-scan').close(); scan(file).catch(reportError); }
+    if (file) receivePhoto(file);
   });
 }
 
@@ -1062,7 +1142,7 @@ async function scan(file) {
     if (action === 'cancel') dialog.close();
     if (action === 'retry') analyze();
     if (action === 'manual') toForm({}, '');
-    if (action === 'photo') { dialog.close(); $('file-camera').click(); }
+    if (action === 'photo') { dialog.close(); openCamera().catch(reportError); }
   };
   await analyze();
 }
